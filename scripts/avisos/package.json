@@ -1,0 +1,8 @@
+{
+  "name": "bebe-avisos",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "firebase-admin": "^14.7.0"
+  }
+}

@@ -1,0 +1,43 @@
+# Aviso antes de la próxima siesta. Corre cada 5 minutos (GitHub a veces lo demora unos minutos).
+# Con el repositorio público, GitHub Actions es gratis y sin límite de minutos.
+name: Avisos de siesta
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "Mandar un aviso de prueba ahora"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: write # para mantener activa la tarea programada (GitHub la pausa tras 60 días sin cambios)
+
+concurrency:
+  group: avisos
+  cancel-in-progress: false
+
+jobs:
+  avisos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Instalar dependencias
+        working-directory: scripts/avisos
+        run: npm install --no-audit --no-fund
+      - name: Revisar y mandar avisos
+        run: node scripts/avisos/avisos.mjs ${{ inputs.test && '--test' || '' }}
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      - name: Mantener activa la tarea programada
+        if: always()
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/avisos.yml/enable"
+        env:
+          GH_TOKEN: ${{ github.token }}

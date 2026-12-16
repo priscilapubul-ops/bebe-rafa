@@ -1,0 +1,769 @@
+import { store, demoMode, C } from "./store.js";
+import { defaults, pushConfig } from "./config.js";
+import { TYPES, SIDES, hasDuration } from "./types.js";
+import { age, predict, summary, nextLabel, alertDue, defaultSleepKind, isNight } from "./predict.js";
+import { SLEEP_TABLE } from "./sleep-table.js";
+import { hhmm, dur, clock, ago, relative, dayKey, startOfDay, dayTitle, toLocalInput, fromLocalInput, ageText } from "./format.js";
+import { esc, toast, openModal } from "./ui.js";
+import { parseErby, readSpreadsheet } from "./importer.js";
+
+const $view = document.getElementById("view");
+const $modal = document.getElementById("modal");
+const $tabbar = document.getElementById("tabbar");
+const $baby = document.getElementById("baby");
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+const LIVE_DAYS = 35; // días que se mantienen sincronizados en vivo
+
+const state = {
+  user: null,
+  config: null,
+  events: [],
+  older: [], // historial viejo cargado a pedido
+  olderFrom: null,
+  prefs: null,
+  savedPrediction: undefined,
+  filter: "",
+  unsub: [],
+};
+
+const birth = () => state.config?.nacimiento || defaults.nacimiento;
+const babyName = () => state.config?.nombre || defaults.nombre;
+
+function memberName(email) {
+  if (!email) return "";
+  const m = (state.config?.miembros || []).find((x) => x.email === email);
+  if (m?.nombre) return m.nombre;
+  if (email === state.user?.email) return state.user.name;
+  return email.split("@")[0];
+}
+const initial = (email) => (memberName(email) || "?").trim().charAt(0).toUpperCase();
+
+// ---------- registros ----------
+const lastOf = (tipo, extra = () => true) => {
+  for (let i = state.events.length - 1; i >= 0; i--) {
+    const e = state.events[i];
+    if (e.tipo === tipo && extra(e)) return e;
+  }
+  return null;
+};
+const running = (tipo) => state.events.filter((e) => e.tipo === tipo && !e.fin && hasDuration(e.tipo)).pop() || null;
+
+async function save(ev, msg) {
+  try {
+    const id = await store.saveEvent(ev);
+    if (msg) toast(msg);
+    return id;
+  } catch (err) {
+    console.error(err);
+    toast("No se pudo guardar. Probá de nuevo.");
+    return null;
+  }
+}
+
+async function quickLog(tipo) {
+  const id = await save({ tipo, inicio: Date.now() });
+  if (!id) return;
+  toast(`${TYPES[tipo].icon} ${TYPES[tipo].label} · ${hhmm(Date.now())}`, [
+    { label: "Editar", onClick: () => editEvent({ id, tipo, inicio: Date.now() }) },
+    { label: "Deshacer", onClick: () => store.deleteEvent(id) },
+  ]);
+}
+
+async function startFeed(lado) {
+  const now = Date.now();
+  const cur = running("teta");
+  if (cur) {
+    if (cur.lado === lado) return;
+    await save({ id: cur.id, fin: now }); // cambiar de lado: termina el anterior
+  }
+  await save({ tipo: "teta", lado, inicio: now, fin: null }, `Teta ${SIDES[lado].toLowerCase()} en curso`);
+}
+
+async function stopRunning(tipo) {
+  const cur = running(tipo);
+  if (!cur) return;
+  await save({ id: cur.id, fin: Date.now() }, tipo === "sueno" ? `Se despertó · durmió ${dur(Date.now() - cur.inicio)}` : `Listo · ${dur(Date.now() - cur.inicio)}`);
+}
+
+async function startSleep() {
+  const now = Date.now();
+  await save({ tipo: "sueno", inicio: now, fin: null, sueno: defaultSleepKind(now) }, "A dormir 😴");
+}
+
+// ---------- formulario ----------
+function editEvent(ev) {
+  const isNew = !ev.id;
+  let tipo = ev.tipo || "pis";
+  const body = () => {
+    const e = { ...ev, tipo };
+    const start = e.inicio || Date.now();
+    const fields = [];
+    if (tipo === "teta") {
+      fields.push(`<div class="seg">${Object.entries(SIDES).map(([k, v]) => `<label><input type="radio" name="lado" value="${k}" ${(e.lado || "izq") === k ? "checked" : ""}><span>${v}</span></label>`).join("")}</div>`);
+    }
+    if (tipo === "sueno") {
+      const kind = e.sueno || defaultSleepKind(start);
+      fields.push(`<div class="seg">${[["siesta", "Siesta"], ["noche", "Noche"]].map(([k, v]) => `<label><input type="radio" name="sueno" value="${k}" ${kind === k ? "checked" : ""}><span>${v}</span></label>`).join("")}</div>`);
+    }
+    fields.push(`<label>${hasDuration(tipo) ? "Empezó" : "Fecha y hora"}<input type="datetime-local" name="inicio" value="${toLocalInput(start)}" required></label>`);
+    if (hasDuration(tipo)) {
+      fields.push(`<label>Terminó <small>(vacío = en curso)</small><input type="datetime-local" name="fin" value="${e.fin ? toLocalInput(e.fin) : isNew ? toLocalInput(start) : ""}"></label>`);
+    }
+    if (tipo === "mamadera") fields.push(`<label>Cantidad (ml)<input type="number" name="ml" inputmode="numeric" min="0" step="5" value="${esc(e.ml ?? "")}" placeholder="120"></label>`);
+    if (tipo === "solidos") fields.push(`<label>¿Qué comió? <small>(opcional)</small><input name="nota" value="${esc(e.nota || "")}" placeholder="Puré de zapallo"></label>`);
+    return fields.join("");
+  };
+  const typeChips = Object.entries(TYPES)
+    .map(([k, t]) => `<button type="button" class="chip ${k === tipo ? "on" : ""}" data-type="${k}">${t.icon} ${t.label}</button>`)
+    .join("");
+  openModal(
+    `<form method="dialog" class="sheet" id="evForm">
+      <h3>${isNew ? "Nuevo registro" : `${TYPES[tipo].icon} ${TYPES[tipo].label}`}</h3>
+      ${isNew ? `<div class="chips">${typeChips}</div>` : ""}
+      <div id="evFields" class="fields">${body()}</div>
+      ${!isNew && ev.por ? `<p class="muted small">Cargado por ${esc(memberName(ev.por))}</p>` : ""}
+      <div class="row">
+        ${isNew ? "" : `<button type="button" class="btn danger" id="evDelete">Borrar</button>`}
+        <span class="grow"></span>
+        <button type="button" class="btn ghost" data-close>Cancelar</button>
+        <button class="btn primary" value="ok">Guardar</button>
+      </div>
+    </form>`,
+    (root) => {
+      root.querySelectorAll("[data-type]").forEach((b) =>
+        b.addEventListener("click", () => {
+          tipo = b.dataset.type;
+          root.querySelectorAll("[data-type]").forEach((x) => x.classList.toggle("on", x === b));
+          root.querySelector("#evFields").innerHTML = body();
+        })
+      );
+      root.querySelector("#evDelete")?.addEventListener("click", async () => {
+        if (!confirm("¿Borrar este registro?")) return;
+        $modal.close();
+        await store.deleteEvent(ev.id);
+        toast("Borrado");
+      });
+      root.querySelector("#evForm").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const f = new FormData(e.target);
+        const out = { tipo, inicio: fromLocalInput(f.get("inicio")) };
+        if (!out.inicio) return toast("Falta la hora");
+        if (hasDuration(tipo)) {
+          out.fin = fromLocalInput(f.get("fin"));
+          if (out.fin && out.fin < out.inicio) return toast("El fin es antes del inicio");
+          if (out.fin === out.inicio && isNew) out.fin = tipo === "teta" ? out.inicio + 10 * MIN : out.inicio + HOUR;
+        }
+        if (tipo === "teta") out.lado = f.get("lado");
+        if (tipo === "sueno") out.sueno = f.get("sueno");
+        if (tipo === "mamadera") out.ml = f.get("ml") ? Number(f.get("ml")) : null;
+        if (tipo === "solidos") out.nota = (f.get("nota") || "").trim();
+        if (ev.id) out.id = ev.id;
+        $modal.close();
+        await save(out, "Guardado");
+      });
+    }
+  );
+}
+
+// ---------- piezas de la pantalla ----------
+function eventTitle(e) {
+  const t = TYPES[e.tipo] || { label: e.tipo, icon: "•" };
+  if (e.tipo === "teta") return `Teta ${SIDES[e.lado]?.toLowerCase() || ""}`.trim();
+  if (e.tipo === "sueno") return isNight(e) ? "Sueño nocturno" : "Siesta";
+  if (e.tipo === "mamadera") return `Mamadera${e.ml ? ` · ${e.ml} ml` : ""}`;
+  if (e.tipo === "solidos") return `Sólidos${e.nota ? ` · ${e.nota}` : ""}`;
+  return t.label;
+}
+
+function eventRow(e) {
+  const t = TYPES[e.tipo] || { icon: "•" };
+  const time = hasDuration(e.tipo)
+    ? e.fin
+      ? `${hhmm(e.inicio)} – ${hhmm(e.fin)} · ${dur(e.fin - e.inicio, { seconds: e.tipo === "teta" })}`
+      : `${hhmm(e.inicio)} – <b class="live">en curso · <span data-since="${e.inicio}">${dur(Date.now() - e.inicio)}</span></b>`
+    : hhmm(e.inicio);
+  return `<li class="ev" data-ev="${esc(e.id)}" style="--c:${t.color}">
+    <span class="ev-ico">${t.icon}</span>
+    <div class="ev-main"><div class="ev-title">${esc(eventTitle(e))}</div><div class="ev-time">${time}</div></div>
+    <span class="avatar sm" title="${esc(memberName(e.por))}">${esc(initial(e.por))}</span>
+  </li>`;
+}
+
+function dayList(list, { newestFirst = true } = {}) {
+  const groups = new Map();
+  const sorted = [...list].sort((a, b) => (newestFirst ? b.inicio - a.inicio : a.inicio - b.inicio));
+  for (const e of sorted) {
+    const k = dayKey(e.inicio);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(e);
+  }
+  if (!groups.size) return `<p class="empty">Todavía no hay registros.</p>`;
+  return [...groups.values()]
+    .map((g) => `<h3 class="day">${esc(dayTitle(g[0].inicio))}</h3><ul class="evs">${g.map(eventRow).join("")}</ul>`)
+    .join("");
+}
+
+function bindRows(root, pool) {
+  root.querySelectorAll("[data-ev]").forEach((el) =>
+    el.addEventListener("click", () => {
+      const e = pool.find((x) => x.id === el.dataset.ev);
+      if (e) editEvent(e);
+    })
+  );
+}
+
+// Barra del día de 00 a 24 h: sueños reales (llenos) y previstos (punteados).
+function dayBar(dayStart, events, plan = [], now = Date.now()) {
+  const end = dayStart + DAY;
+  const pct = (t) => (((Math.min(Math.max(t, dayStart), end) - dayStart) / DAY) * 100).toFixed(2);
+  const blocks = [];
+  for (const s of events.filter((e) => e.tipo === "sueno")) {
+    const a = s.inicio;
+    const b = s.fin || now;
+    if (b <= dayStart || a >= end) continue;
+    blocks.push(`<i class="blk ${isNight(s) ? "night" : ""}" style="left:${pct(a)}%;width:${(pct(b) - pct(a)).toFixed(2)}%"></i>`);
+  }
+  for (const p of plan) {
+    const a = p.start;
+    const b = p.end || Math.max(a + 45 * MIN, end);
+    if (b <= dayStart || a >= end) continue;
+    blocks.push(`<i class="blk plan ${p.kind === "noche" ? "night" : ""}" style="left:${pct(a)}%;width:${Math.max(0.8, pct(b) - pct(a)).toFixed(2)}%"></i>`);
+  }
+  const marks = [0, 3, 6, 9, 12, 15, 18, 21].map((h) => `<span style="left:${(h / 24) * 100}%">${String(h).padStart(2, "0")}</span>`).join("");
+  const nowLine = now >= dayStart && now < end ? `<i class="now" style="left:${pct(now)}%"></i>` : "";
+  return `<div class="daybar"><div class="hours">${marks}</div><div class="track">${blocks.join("")}${nowLine}</div></div>`;
+}
+
+function predictionCard() {
+  const p = predict(birth(), state.events);
+  const m = p.model;
+  const basis = m.days
+    ? `Tabla para ${m.months} ${m.months === 1 ? "mes" : "meses"}, ajustada con ${m.days} ${m.days === 1 ? "día" : "días"} de datos de ${esc(babyName())}`
+    : `Tabla estándar para ${m.months} ${m.months === 1 ? "mes" : "meses"} (se va a ajustar con los datos que carguen)`;
+  let head;
+  if (p.asleep) {
+    head = `<div class="pred-main">😴 ${p.kind === "noche" ? "Durmiendo (noche)" : "En siesta"} desde ${hhmm(p.since)}</div>
+      <div class="pred-sub"><span data-since="${p.since}">${dur(Date.now() - p.since)}</span></div>
+      <button class="btn primary wide" data-act="wake">☀️ Se despertó</button>`;
+  } else if (p.next) {
+    const late = p.next.start < Date.now();
+    head = `<div class="pred-main">${hhmm(p.next.start)} — ${nextLabel(p.next)}</div>
+      <div class="pred-sub ${late ? "late" : ""}">${late ? `Ya le tocaría (${relative(p.next.start)})` : `Posible ${relative(p.next.start)}`} · despierto hace ${dur(Date.now() - p.lastWake)}</div>`;
+  } else {
+    head = `<div class="pred-main">Sin datos de sueño recientes</div>
+      <div class="pred-sub">Cargá cuándo durmió o se despertó y aparece la predicción.</div>
+      <button class="btn wide" data-act="add-sleep">Cargar un sueño</button>`;
+  }
+  const today = startOfDay(Date.now());
+  return `<section class="card pred">
+    <h2>Predicción de sueño</h2>
+    ${head}
+    ${dayBar(today, state.events, p.plan)}
+    ${p.plan.length > 1 ? `<p class="small muted">Resto del día: ${p.plan.map((x) => `${hhmm(x.start)} ${x.kind === "noche" ? "noche" : `siesta ${x.number}`}`).join(" · ")}</p>` : ""}
+    <p class="tiny muted">${basis}</p>
+  </section>`;
+}
+
+function runningCards() {
+  const cards = [];
+  const feed = running("teta");
+  if (feed) {
+    const other = feed.lado === "izq" ? "der" : "izq";
+    cards.push(`<section class="card timer" style="--c:${TYPES.teta.color}">
+      <span class="ev-ico">🤱</span>
+      <div class="grow"><div class="ev-title">Teta ${SIDES[feed.lado]?.toLowerCase()}</div><div class="clock" data-clock="${feed.inicio}">${clock(Date.now() - feed.inicio)}</div></div>
+      <button class="btn" data-side="${other}">⇄ ${SIDES[other]}</button>
+      <button class="btn primary" data-act="stop-teta">■ Terminar</button>
+    </section>`);
+  }
+  return cards.join("");
+}
+
+function tile(k, sub, act, extra = "") {
+  const t = TYPES[k];
+  return `<button class="tile ${extra}" style="--c:${t.color}" data-act="${act}">
+    <span class="tile-ico">${t.icon}</span><span class="tile-name">${t.label}${act.startsWith("side:") ? ` ${act.endsWith("izq") ? "izq." : "der."}` : ""}</span>
+    <span class="tile-sub">${sub}</span></button>`;
+}
+
+function quickGrid() {
+  const lastFeed = lastOf("teta");
+  const feed = running("teta");
+  const nextSide = lastFeed && !feed ? (lastFeed.lado === "izq" ? "der" : "izq") : null;
+  const sinceFeed = (side) => {
+    const e = lastOf("teta", (x) => x.lado === side);
+    return e ? (e.fin ? ago(e.fin) : "en curso") : "aún no";
+  };
+  const sleep = running("sueno");
+  const lastSleep = lastOf("sueno", (e) => e.fin);
+  const sub = (k) => {
+    const e = lastOf(k);
+    return e ? ago(e.inicio) : "aún no";
+  };
+  return `<section class="grid">
+    ${tile("teta", sinceFeed("izq"), "side:izq", `${nextSide === "izq" ? "suggest" : ""} ${feed?.lado === "izq" ? "active" : ""}`)}
+    ${tile("teta", sinceFeed("der"), "side:der", `${nextSide === "der" ? "suggest" : ""} ${feed?.lado === "der" ? "active" : ""}`)}
+    ${tile("sueno", sleep ? "durmiendo" : lastSleep ? `despierto ${ago(lastSleep.fin).replace("hace ", "hace ")}` : "aún no", sleep ? "wake" : "sleep", sleep ? "active" : "")}
+    ${tile("pis", sub("pis"), "log:pis")}
+    ${tile("caca", sub("caca"), "log:caca")}
+    ${tile("vomito", sub("vomito"), "log:vomito")}
+    ${tile("bano", sub("bano"), "log:bano")}
+    ${tile("mamadera", sub("mamadera"), "form:mamadera")}
+    ${tile("solidos", sub("solidos"), "form:solidos")}
+  </section>
+  ${nextSide ? `<p class="small muted center">Sugerencia: la próxima toma empezar por la <b>${SIDES[nextSide].toLowerCase()}</b></p>` : ""}`;
+}
+
+// Totales de un día (los sueños y tomas que cruzan la medianoche cuentan solo la parte del día).
+function totals(list, dayStart, now = Date.now()) {
+  const end = dayStart + DAY;
+  const overlap = (e) => Math.max(0, Math.min(e.fin || now, end) - Math.max(e.inicio, dayStart));
+  const inDay = list.filter((e) => e.inicio >= dayStart && e.inicio < end);
+  const count = (k) => inDay.filter((e) => e.tipo === k).length;
+  const sleeps = list.filter((e) => e.tipo === "sueno");
+  return {
+    teta: count("teta"),
+    tetaMin: inDay.filter((e) => e.tipo === "teta").reduce((s, e) => s + overlap(e), 0),
+    mamadera: count("mamadera"),
+    ml: inDay.filter((e) => e.tipo === "mamadera").reduce((s, e) => s + (Number(e.ml) || 0), 0),
+    solidos: count("solidos"),
+    sueno: sleeps.reduce((s, e) => s + overlap(e), 0),
+    suenoDia: sleeps.filter((e) => !isNight(e)).reduce((s, e) => s + overlap(e), 0),
+    siestas: inDay.filter((e) => e.tipo === "sueno" && !isNight(e)).length,
+    pis: count("pis"),
+    caca: count("caca"),
+    vomito: count("vomito"),
+    bano: count("bano"),
+  };
+}
+
+function todayCard() {
+  const t = totals(state.events, startOfDay(Date.now()));
+  const item = (k, value, extra = "") => `<div class="stat"><span>${TYPES[k].icon}</span><b>${value}</b><small>${extra}</small></div>`;
+  return `<section class="card">
+    <h2>Hoy</h2>
+    <div class="stats">
+      ${item("teta", t.teta, t.tetaMin ? dur(t.tetaMin) : "tomas")}
+      ${t.mamadera ? item("mamadera", t.mamadera, t.ml ? `${t.ml} ml` : "") : ""}
+      ${t.solidos ? item("solidos", t.solidos, "comidas") : ""}
+      ${item("sueno", dur(t.sueno) || "0 min", `${t.siestas} siesta${t.siestas === 1 ? "" : "s"}`)}
+      ${item("pis", t.pis, "pis")}
+      ${item("caca", t.caca, "cacas")}
+      ${t.vomito ? item("vomito", t.vomito, "vómitos") : ""}
+      ${t.bano ? item("bano", t.bano, "baño") : ""}
+    </div>
+  </section>`;
+}
+
+// ---------- pantallas ----------
+function viewInicio() {
+  const since = startOfDay(Date.now()) - DAY;
+  const recent = state.events.filter((e) => e.inicio >= since || (hasDuration(e.tipo) && !e.fin));
+  $view.innerHTML = `
+    ${predictionCard()}
+    ${runningCards()}
+    ${quickGrid()}
+    ${todayCard()}
+    <section class="card flat">
+      <h2>Últimos registros</h2>
+      ${dayList(recent)}
+      <a class="btn ghost wide" href="#/historial">Ver todo el historial</a>
+    </section>`;
+  bindRows($view, state.events);
+  $view.querySelectorAll("[data-act]").forEach((b) => b.addEventListener("click", () => act(b.dataset.act)));
+  $view.querySelectorAll("[data-side]").forEach((b) => b.addEventListener("click", () => startFeed(b.dataset.side)));
+}
+
+function act(a) {
+  if (a.startsWith("side:")) return startFeed(a.slice(5));
+  if (a.startsWith("log:")) return quickLog(a.slice(4));
+  if (a.startsWith("form:")) return editEvent({ tipo: a.slice(5), inicio: Date.now() });
+  if (a === "stop-teta") return stopRunning("teta");
+  if (a === "sleep") return startSleep();
+  if (a === "wake") return stopRunning("sueno");
+  if (a === "add-sleep") return editEvent({ tipo: "sueno", inicio: Date.now() - HOUR, fin: Date.now() });
+}
+
+function viewHistorial() {
+  const pool = [...state.older, ...state.events];
+  const list = state.filter ? pool.filter((e) => e.tipo === state.filter) : pool;
+  const from = state.olderFrom || Date.now() - LIVE_DAYS * DAY;
+  $view.innerHTML = `
+    <section class="card flat">
+      <div class="row"><h2 class="grow">Historial</h2><button class="btn primary" id="add">+ Registro</button></div>
+      <div class="chips scroll">
+        <button class="chip ${state.filter ? "" : "on"}" data-f="">Todo</button>
+        ${Object.entries(TYPES).map(([k, t]) => `<button class="chip ${state.filter === k ? "on" : ""}" data-f="${k}">${t.icon} ${t.label}</button>`).join("")}
+      </div>
+      ${dayList(list)}
+      <button class="btn ghost wide" id="more">Cargar desde antes del ${esc(dayTitle(from).replace(/^(Hoy|Ayer), /, ""))}</button>
+    </section>`;
+  bindRows($view, pool);
+  $view.querySelector("#add").addEventListener("click", () => editEvent({}));
+  $view.querySelectorAll("[data-f]").forEach((b) => b.addEventListener("click", () => { state.filter = b.dataset.f; render(); }));
+  $view.querySelector("#more").addEventListener("click", async (e) => {
+    e.target.disabled = true;
+    e.target.textContent = "Cargando…";
+    const to = from;
+    const start = to - 30 * DAY;
+    const more = await store.eventsBetween(start, to);
+    state.older = [...more, ...state.older];
+    state.olderFrom = start;
+    if (!more.length) toast("No hay registros en esos 30 días");
+    render();
+  });
+}
+
+function viewSueno() {
+  const p = predict(birth(), state.events);
+  const m = p.model;
+  const t = m.table;
+  const range = (a, unit = "") => (a[0] === a[1] ? `${a[0]}${unit}` : `${a[0]}–${a[1]}${unit}`);
+  const ww = (mins) => dur(Math.round(mins) * MIN);
+  const rows = m.windows
+    .map((w, i) => `<tr><td>Antes de la siesta ${i + 1}</td><td>${ww(w.value)}</td><td class="muted">${w.n ? `${w.n} días` : "tabla"}</td></tr>`)
+    .join("");
+  // Últimos 7 días
+  const days = [];
+  for (let i = 6; i >= 0; i--) days.push(startOfDay(Date.now()) - i * DAY);
+  const maxH = 18;
+  const bars = days
+    .map((d) => {
+      const x = totals(state.events, d);
+      const night = (x.sueno - x.suenoDia) / HOUR;
+      const day = x.suenoDia / HOUR;
+      return `<div class="bar-col" title="${dur(x.sueno)}">
+        <div class="bar"><i class="night" style="height:${(night / maxH) * 100}%"></i><i class="day" style="height:${(day / maxH) * 100}%"></i></div>
+        <b>${x.sueno ? (x.sueno / HOUR).toFixed(1) : "–"}</b><small>${dayTitle(d).split(/[ ,]/)[0]}</small><small>${x.siestas} 💤</small>
+      </div>`;
+    })
+    .join("");
+  const PLOT = 140; // alto de las barras en px (ver .bar en app.css)
+  const totalBand = `<i class="band" style="bottom:${54 + (t.total[0] / maxH) * PLOT}px;height:${((t.total[1] - t.total[0]) / maxH) * PLOT}px"></i>`;
+  $view.innerHTML = `
+    <section class="card">
+      <h2>Referencia para ${m.months} ${m.months === 1 ? "mes" : "meses"}</h2>
+      <div class="stats">
+        <div class="stat"><span>💤</span><b>${range(t.siestas)}</b><small>siestas</small></div>
+        <div class="stat"><span>⏱️</span><b>${ww(t.ventana[0])}–${ww(t.ventana[1])}</b><small>despierto entre sueños</small></div>
+        <div class="stat"><span>🌙</span><b>${range(t.nocturno, " h")}</b><small>de noche</small></div>
+        <div class="stat"><span>☀️</span><b>${range(t.diurno, " h")}</b><small>de día</small></div>
+        <div class="stat"><span>📊</span><b>${range(t.total, " h")}</b><small>en total</small></div>
+      </div>
+    </section>
+    <section class="card">
+      <h2>Lo que usa para predecir</h2>
+      <p class="small muted">Empieza por la tabla y se va acercando a lo que hace ${esc(babyName())} en los últimos 14 días (mediana). Sin IA: son cuentas fijas.</p>
+      <table class="tbl"><tbody>
+        <tr><td>Siestas por día</td><td>${m.naps}</td><td class="muted">${m.days ? `${m.days} días` : "tabla"}</td></tr>
+        ${rows}
+        <tr><td>Antes de dormir de noche</td><td>${ww(m.bedWindow.value)}</td><td class="muted">${m.bedWindow.n ? `${m.bedWindow.n} días` : "tabla"}</td></tr>
+        <tr><td>Hora habitual de dormir</td><td>${String(Math.floor(m.bedtime / 60) % 24).padStart(2, "0")}:${String(Math.round(m.bedtime % 60)).padStart(2, "0")}</td><td class="muted">${m.days ? "real" : "tabla"}</td></tr>
+      </tbody></table>
+    </section>
+    <section class="card">
+      <h2>Últimos 7 días</h2>
+      <div class="bars">${totalBand}${bars}</div>
+      <p class="tiny muted"><i class="key night"></i> noche · <i class="key day"></i> siestas · franja: total recomendado (${range(t.total, " h")})</p>
+    </section>
+    <section class="card">
+      <details><summary><h2>Tabla completa por edad</h2></summary>
+      <table class="tbl small"><thead><tr><th>Meses</th><th>Siestas</th><th>Despierto</th><th>Total</th></tr></thead><tbody>
+        ${SLEEP_TABLE.map((r, i) => {
+          const next = SLEEP_TABLE[i + 1];
+          const label = next && next.meses - r.meses > 1 ? `${r.meses}–${next.meses - 1}` : next ? r.meses : `${r.meses}+`;
+          return `<tr class="${r === t ? "hl" : ""}"><td>${label}</td><td>${range(r.siestas)}</td><td>${ww(r.ventana[0])}–${ww(r.ventana[1])}</td><td>${range(r.total, " h")}</td></tr>`;
+        }).join("")}
+      </tbody></table></details>
+    </section>`;
+}
+
+function viewAjustes() {
+  const c = state.config || {};
+  const miembros = c.miembros || [];
+  const prefs = state.prefs || {};
+  const pushOn = localStorage.getItem("bebe-push") === "1" && typeof Notification !== "undefined" && Notification.permission === "granted";
+  $view.innerHTML = `
+    <section class="card">
+      <h2>${esc(babyName())}</h2>
+      <form id="babyForm" class="fields">
+        <label>Nombre<input name="nombre" value="${esc(babyName())}" required></label>
+        <label>Fecha de nacimiento<input type="date" name="nacimiento" value="${esc(birth())}" required></label>
+        <button class="btn">Guardar</button>
+      </form>
+    </section>
+    <section class="card">
+      <h2>Mis avisos</h2>
+      <p class="small muted">Cada persona elige los suyos. Llegan aunque la app esté cerrada.</p>
+      <label class="switch"><input type="checkbox" id="napAlert" ${prefs.siesta ? "checked" : ""}><span>Avisarme antes de la posible próxima siesta</span></label>
+      <label>Cuánto antes
+        <select id="napMin">${[5, 10, 15, 20, 30].map((n) => `<option value="${n}" ${(prefs.minutos ?? 15) === n ? "selected" : ""}>${n} min</option>`).join("")}</select>
+      </label>
+      <button class="btn ${pushOn ? "" : "primary"} wide" id="pushBtn">${pushOn ? "✓ Avisos activados en este dispositivo" : "Activar avisos en este dispositivo"}</button>
+    </section>
+    <section class="card">
+      <h2>Quiénes cargan datos</h2>
+      <p class="small muted">Entran con su cuenta de Google. Todos ven y cargan lo mismo.</p>
+      <ul class="members">
+        ${miembros.map((m, i) => `<li><span class="avatar sm">${esc((m.nombre || m.email).charAt(0).toUpperCase())}</span><div class="grow"><b>${esc(m.nombre || "")}</b><div class="small muted">${esc(m.email)}</div></div><button class="btn ghost" data-rm="${i}" aria-label="Quitar">✕</button></li>`).join("")}
+      </ul>
+      <form id="memberForm" class="row wrap">
+        <input name="nombre" placeholder="Nombre (ej. Niñera)" required>
+        <input name="email" type="email" placeholder="cuenta@gmail.com" required>
+        <button class="btn">Agregar</button>
+      </form>
+    </section>
+    <section class="card">
+      <h2>Importar desde Erby</h2>
+      <p class="small muted">Elegí el Excel que exporta Erby. Antes de guardar te muestra un resumen. Importar dos veces el mismo archivo no duplica registros.</p>
+      <input type="file" id="importFile" accept=".xlsx,.xls,.csv">
+      <div id="importResult"></div>
+    </section>
+    <section class="card">
+      <h2>Cuenta</h2>
+      <p class="small">Entraste como <b>${esc(state.user.email)}</b>${demoMode ? " (modo demo)" : ""}.</p>
+      <p class="small muted">Para instalarla: en Chrome (Android o PC) abrí el menú ⋮ y tocá <b>Instalar app</b> o <b>Agregar a la pantalla principal</b>.</p>
+      <button class="btn wide" id="logout">Cerrar sesión</button>
+    </section>`;
+
+  $view.querySelector("#babyForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    try {
+      await store.saveDoc(C.config, { nombre: f.get("nombre").trim(), nacimiento: f.get("nacimiento") });
+      toast("Guardado");
+    } catch {
+      toast("No tenés permiso para cambiar esto");
+    }
+  });
+
+  const savePrefs = async () => {
+    const value = { siesta: $view.querySelector("#napAlert").checked, minutos: Number($view.querySelector("#napMin").value) };
+    await store.saveDoc(`${C.prefs}/${state.user.email}`, value);
+    toast(value.siesta ? `Te aviso ${value.minutos} min antes` : "Aviso desactivado");
+    if (value.siesta && !pushOn) toast("Tocá “Activar avisos en este dispositivo”");
+  };
+  $view.querySelector("#napAlert").addEventListener("change", savePrefs);
+  $view.querySelector("#napMin").addEventListener("change", savePrefs);
+  $view.querySelector("#pushBtn").addEventListener("click", async (e) => {
+    e.target.disabled = true;
+    try {
+      await store.enablePush(pushConfig.vapidKey);
+      localStorage.setItem("bebe-push", "1");
+      toast("Listo, este dispositivo va a recibir avisos");
+    } catch (err) {
+      console.error(err);
+      toast(err.message === "denied" ? "Hay que permitir las notificaciones en el navegador" : err.message === "unsupported" ? "Este navegador no admite avisos. Probá con Chrome." : "No se pudieron activar los avisos");
+    }
+    render();
+  });
+
+  const saveMembers = async (list) => {
+    try {
+      await store.saveDoc(C.config, { miembros: list, emails: list.map((m) => m.email) });
+      toast("Guardado");
+    } catch {
+      toast("No tenés permiso para cambiar esto");
+    }
+  };
+  $view.querySelector("#memberForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const email = f.get("email").trim().toLowerCase();
+    if (miembros.some((m) => m.email === email)) return toast("Ya está en la lista");
+    saveMembers([...miembros, { nombre: f.get("nombre").trim(), email }]);
+  });
+  $view.querySelectorAll("[data-rm]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const m = miembros[b.dataset.rm];
+      if (m.email === state.user.email) return toast("No podés quitarte a vos");
+      if (confirm(`¿Quitar a ${m.nombre || m.email}?`)) saveMembers(miembros.filter((_, i) => i !== Number(b.dataset.rm)));
+    })
+  );
+
+  $view.querySelector("#importFile").addEventListener("change", (e) => importFile(e.target.files[0]));
+  $view.querySelector("#logout").addEventListener("click", () => store.signOut());
+}
+
+async function importFile(file) {
+  const out = $view.querySelector("#importResult");
+  if (!file) return;
+  out.innerHTML = `<p class="small">Leyendo…</p>`;
+  try {
+    const rows = await readSpreadsheet(file);
+    const { events, skipped, unknown } = parseErby(rows);
+    if (!events.length) {
+      out.innerHTML = `<p class="small late">No encontré registros que pueda entender en este archivo. Mandame el Excel y adapto el importador.</p>`;
+      return;
+    }
+    const by = {};
+    events.forEach((e) => (by[e.tipo] = (by[e.tipo] || 0) + 1));
+    const first = Math.min(...events.map((e) => e.inicio));
+    const last = Math.max(...events.map((e) => e.inicio));
+    out.innerHTML = `<div class="import-sum">
+      <p><b>${events.length}</b> registros del ${dayTitle(first)} al ${dayTitle(last)}:</p>
+      <p class="small">${Object.entries(by).map(([k, n]) => `${TYPES[k].icon} ${TYPES[k].label}: ${n}`).join(" · ")}</p>
+      ${skipped ? `<p class="small muted">${skipped} filas sin datos útiles se saltean${unknown.length ? ` (tipos no reconocidos: ${esc(unknown.slice(0, 6).join(", "))})` : ""}.</p>` : ""}
+      <button class="btn primary wide" id="doImport">Importar ${events.length} registros</button></div>`;
+    out.querySelector("#doImport").addEventListener("click", async (e) => {
+      e.target.disabled = true;
+      try {
+        await store.importEvents(events, (n) => (e.target.textContent = `Guardando… ${n}/${events.length}`));
+        toast("¡Historial importado!");
+        out.innerHTML = `<p class="small">✓ Importados ${events.length} registros.</p>`;
+      } catch (err) {
+        console.error(err);
+        toast("Falló la importación");
+        e.target.disabled = false;
+      }
+    });
+  } catch (err) {
+    console.error(err);
+    out.innerHTML = `<p class="small late">No pude leer el archivo (${esc(err.message)}).</p>`;
+  }
+}
+
+function viewSetup() {
+  $view.innerHTML = `<section class="card">
+    <h2>¡Bienvenida!</h2>
+    <p>Primero, los datos del bebé y quiénes van a cargar datos.</p>
+    <form id="setup" class="fields">
+      <label>Nombre del bebé<input name="nombre" value="${esc(defaults.nombre)}" required></label>
+      <label>Fecha de nacimiento<input type="date" name="nacimiento" value="${esc(defaults.nacimiento)}" required></label>
+      <label>Tu nombre<input name="yo" value="${esc(state.user.name)}" required></label>
+      <button class="btn primary">Empezar</button>
+    </form>
+    <p class="small muted">Después, en Ajustes, agregás a tu pareja y a la niñera.</p>
+  </section>`;
+  $view.querySelector("#setup").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const miembros = [{ nombre: f.get("yo").trim(), email: state.user.email }];
+    const cfg = { nombre: f.get("nombre").trim(), nacimiento: f.get("nacimiento"), miembros, emails: miembros.map((m) => m.email) };
+    try {
+      await store.saveDoc(C.config, cfg);
+      state.config = cfg;
+      location.hash = "#/inicio";
+      render();
+    } catch (err) {
+      console.error(err);
+      toast("No tenés permiso para configurar la app. Pedile a Priscila que te agregue.");
+    }
+  });
+}
+
+function viewLogin(error) {
+  $tabbar.hidden = true;
+  $baby.innerHTML = "";
+  $view.innerHTML = `<section class="login">
+    <img src="icons/icon-192.png" alt="" width="96" height="96">
+    <h2>Diario del bebé</h2>
+    <p class="muted">Sueño, tomas, pañales y más, compartido entre quienes lo cuidan.</p>
+    ${error ? `<p class="late small">${esc(error)}</p>` : ""}
+    <button class="btn primary wide" id="login">Entrar con Google</button>
+    ${demoMode ? `<p class="small muted">Modo demo: los datos quedan solo en este navegador.</p>` : ""}
+  </section>`;
+  $view.querySelector("#login").addEventListener("click", () =>
+    store.signIn().catch((err) => {
+      console.error(err);
+      toast("No se pudo entrar");
+    })
+  );
+}
+
+// ---------- encabezado, navegación y avisos ----------
+function renderHeader() {
+  const a = age(birth());
+  $baby.innerHTML = `<span class="avatar">${esc(babyName().charAt(0).toUpperCase())}</span>
+    <div><div class="baby-name">${esc(babyName())}</div><div class="baby-age">${ageText(a)}</div></div>`;
+}
+
+const routes = { inicio: viewInicio, historial: viewHistorial, sueno: viewSueno, ajustes: viewAjustes };
+
+function render() {
+  if (!state.user) return;
+  if (state.config === null) return viewSetup();
+  $tabbar.hidden = false;
+  renderHeader();
+  const tab = (location.hash.match(/^#\/(\w+)/) || [])[1] || "inicio";
+  $tabbar.querySelectorAll("a").forEach((a) => a.classList.toggle("on", a.dataset.tab === tab));
+  // No redibujar Ajustes mientras se escribe en un campo.
+  if (tab === "ajustes" && $view.contains(document.activeElement) && document.activeElement.matches("input,select")) return;
+  (routes[tab] || viewInicio)();
+}
+
+// Guarda la próxima siesta prevista para que el aviso automático la encuentre sin leer todo.
+async function syncPrediction() {
+  if (state.savedPrediction === undefined) return; // todavía no se leyó
+  const sum = summary(predict(birth(), state.events));
+  const prev = state.savedPrediction || {};
+  if (prev.start === sum.start && prev.asleep === sum.asleep && prev.kind === sum.kind) return;
+  state.savedPrediction = sum;
+  await store.saveDoc(`${C.state}/prediccion`, { ...sum, nombre: babyName() }).catch((err) => console.warn("predicción", err));
+}
+
+// Con la app abierta, el aviso sale desde acá (el automático lo reemplaza si llega también).
+async function localAlert() {
+  const prefs = state.prefs;
+  if (!prefs?.siesta || typeof Notification === "undefined" || Notification.permission !== "granted") return;
+  const sum = summary(predict(birth(), state.events));
+  const sent = Number(localStorage.getItem("bebe-alert-sent")) || null;
+  if (!alertDue(sum, prefs.minutos ?? 15, Date.now(), sent)) return;
+  localStorage.setItem("bebe-alert-sent", String(sum.start));
+  const mins = Math.max(0, Math.round((sum.start - Date.now()) / MIN));
+  const reg = await navigator.serviceWorker?.ready;
+  const text = mins > 0 ? `Faltan ${mins} min para la posible ${sum.kind === "noche" ? "hora de dormir" : `${sum.number}.ª siesta`} (${hhmm(sum.start)})` : `Ya sería hora de la ${sum.kind === "noche" ? "noche" : `${sum.number}.ª siesta`} (${hhmm(sum.start)})`;
+  reg?.showNotification(`${babyName()} 😴`, { body: text, icon: "icons/icon-192.png", badge: "icons/icon-192.png", tag: `siesta-${sum.start}` });
+}
+
+function tick() {
+  const now = Date.now();
+  document.querySelectorAll("[data-clock]").forEach((el) => (el.textContent = clock(now - Number(el.dataset.clock))));
+  document.querySelectorAll("[data-since]").forEach((el) => (el.textContent = dur(now - Number(el.dataset.since))));
+}
+setInterval(tick, 1000);
+setInterval(() => {
+  if (!$modal.open && state.user && (location.hash || "#/inicio").startsWith("#/inicio")) render();
+  localAlert();
+}, 60_000);
+
+window.addEventListener("hashchange", render);
+document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && render());
+
+function startSession() {
+  state.unsub.forEach((u) => u());
+  state.unsub = [
+    store.subscribeEvents(LIVE_DAYS, (list) => {
+      state.events = list.sort((a, b) => a.inicio - b.inicio);
+      if (!$modal.open) render();
+      syncPrediction();
+      localAlert();
+    }),
+    store.subscribeDoc(C.config, (cfg) => {
+      if (cfg) state.config = cfg;
+      render();
+    }),
+    store.subscribeDoc(`${C.prefs}/${state.user.email}`, (p) => (state.prefs = p)),
+    store.subscribeDoc(`${C.state}/prediccion`, (p) => {
+      state.savedPrediction = p || null;
+      syncPrediction();
+    }),
+  ];
+}
+
+store.onUser((user, config, error) => {
+  state.user = user;
+  if (!user) {
+    state.unsub.forEach((u) => u());
+    state.unsub = [];
+    return viewLogin(error);
+  }
+  state.config = config;
+  startSession();
+  render();
+});
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");

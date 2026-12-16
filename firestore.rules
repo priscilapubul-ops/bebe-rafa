@@ -1,0 +1,43 @@
+rules_version = '2';
+// Reglas de Firebase: Ga-Rafa (hogar) + Diario del bebé, en el mismo proyecto.
+// Copiá TODO este texto en Firebase → Firestore Database → Reglas, cambiá los dos Gmail
+// de isFamily() por los reales (los mismos que ya tenés ahí) y tocá Publicar.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Las dos cuentas del hogar: ven y cambian todo.
+    function isFamily() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.lower() in ['priscila@example.com', 'pareja@example.com'];
+    }
+    // Quien cuida al bebé (por ejemplo la niñera): solo los datos del bebé.
+    // La lista se arma desde la app (Ajustes → Quiénes cargan datos).
+    function isBabyCarer() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.lower() in get(/databases/$(database)/documents/bebeConfig/main).data.emails;
+    }
+    function canBaby() {
+      return isFamily() || isBabyCarer();
+    }
+
+    match /{document=**} {
+      allow read, write: if isFamily();
+    }
+    match /bebeConfig/{doc} {
+      allow read: if canBaby(); // solo el hogar cambia el nombre, la fecha o quién entra
+    }
+    match /bebeEventos/{id} {
+      allow read, write: if canBaby();
+    }
+    match /bebeEstado/{doc} {
+      allow read, write: if canBaby();
+    }
+    match /bebePrefs/{email} {
+      allow read, write: if canBaby() && email == request.auth.token.email.lower();
+    }
+    match /bebeTokens/{token} {
+      allow read, write: if canBaby();
+    }
+  }
+}
