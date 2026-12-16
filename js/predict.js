@@ -12,7 +12,7 @@ const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 export const HISTORY_DAYS = 14;
 
-// Meses y días cumplidos desde el nacimiento ("2026-07-31").
+// Meses y días cumplidos desde el nacimiento (formato "AAAA-MM-DD").
 export function age(birth, at = Date.now()) {
   const [y, m, d] = birth.split("-").map(Number);
   const now = new Date(at);

@@ -50,8 +50,8 @@ test("tabla completa", () => {
 test("formato real de Erby: fecha en una columna y horas sueltas", () => {
   const rows = [
     ["Datos recopilados de la aplicación: Erby", ""],
-    ["Nombre:", "RAFA"],
-    ["Fecha de nacimiento:", "31/7/2026"],
+    ["Nombre:", "BEBÉ"],
+    ["Fecha de nacimiento:", "1/1/2026"],
     ["Fin:", "16/12/2026"],
     [null, null],
     ["Fecha", "Evento", "Etiqueta", "Ofrecido", "Resto", "Cantidad", "Unidades", "Inicio", "Pausa", "Fin", "Duración", "Comentario"],

@@ -16,7 +16,8 @@ export const pushConfig = {
   vapidKey: "BDdvb4cw1Fl4-eMop6Aie-aP7oDi8BmZwIwOPsa0ozsMb15CqUvpQdhr8_ABn9KppcryHgtrRzXmMZHzkbfFbS8",
 };
 
-// Valores con los que arranca la primera vez (después se cambian en Ajustes).
-export const defaults = { nombre: "Rafa", nacimiento: "2026-07-31" };
+// El nombre y la fecha de nacimiento se cargan la primera vez en la app y se guardan en Firebase
+// (este archivo es público, así que no van acá).
+export const defaults = { nombre: "", nacimiento: "" };
 
 export const timeZone = "America/Argentina/Buenos_Aires";

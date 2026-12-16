@@ -30,8 +30,8 @@ const state = {
   unsub: [],
 };
 
-const birth = () => state.config?.nacimiento || defaults.nacimiento;
-const babyName = () => state.config?.nombre || defaults.nombre;
+const birth = () => state.config?.nacimiento || defaults.nacimiento || new Date().toISOString().slice(0, 10);
+const babyName = () => state.config?.nombre || defaults.nombre || "Bebé";
 
 function memberName(email) {
   if (!email) return "";
