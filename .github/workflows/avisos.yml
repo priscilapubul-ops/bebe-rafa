@@ -31,7 +31,7 @@ jobs:
           node-version: 22
       - name: Instalar dependencias
         working-directory: scripts/avisos
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: Revisar y mandar avisos
         run: node scripts/avisos/avisos.mjs ${{ inputs.test && '--test' || '' }}
         env:
