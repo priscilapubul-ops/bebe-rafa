@@ -155,8 +155,13 @@ export function parseErby(rows) {
       if (label) unknown.add(String(label).slice(0, 40));
       continue;
     }
-    const startCell = cell(row, "inicio") ?? cell(row, "fecha");
-    const inicio = parseDate(startCell, map.inicio === undefined ? cell(row, "hora") : null);
+    // El inicio puede venir con fecha y hora, o solo la hora (con la fecha en otra columna, como en Erby).
+    const startCell = cell(row, "inicio");
+    let inicio = parseDate(startCell);
+    if (!inicio && cell(row, "fecha") != null) {
+      const timeCell = startCell != null && parseTime(startCell) != null ? startCell : cell(row, "hora");
+      inicio = parseDate(cell(row, "fecha"), timeCell);
+    }
     if (!inicio) {
       skipped++;
       continue;

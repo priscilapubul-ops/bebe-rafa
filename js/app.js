@@ -610,6 +610,7 @@ async function importFile(file) {
       <button class="btn primary wide" id="doImport">Importar ${events.length} registros</button></div>`;
     out.querySelector("#doImport").addEventListener("click", async (e) => {
       e.target.disabled = true;
+      state.importing = true;
       try {
         await store.importEvents(events, (n) => (e.target.textContent = `Guardando… ${n}/${events.length}`));
         toast("¡Historial importado!");
@@ -619,6 +620,7 @@ async function importFile(file) {
         toast("Falló la importación");
         e.target.disabled = false;
       }
+      state.importing = false;
     });
   } catch (err) {
     console.error(err);
@@ -691,7 +693,7 @@ function render() {
   const tab = (location.hash.match(/^#\/(\w+)/) || [])[1] || "inicio";
   $tabbar.querySelectorAll("a").forEach((a) => a.classList.toggle("on", a.dataset.tab === tab));
   // No redibujar Ajustes mientras se escribe en un campo.
-  if (tab === "ajustes" && $view.contains(document.activeElement) && document.activeElement.matches("input,select")) return;
+  if (tab === "ajustes" && (state.importing || ($view.contains(document.activeElement) && document.activeElement.matches("input,select")))) return;
   (routes[tab] || viewInicio)();
 }
 

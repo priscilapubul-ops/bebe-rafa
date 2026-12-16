@@ -46,3 +46,32 @@ test("tabla completa", () => {
   assert.equal(events.find((e) => e.tipo === "sueno").sueno, "noche");
   assert.equal(events.find((e) => e.tipo === "mamadera").ml, 120);
 });
+
+test("formato real de Erby: fecha en una columna y horas sueltas", () => {
+  const rows = [
+    ["Datos recopilados de la aplicación: Erby", ""],
+    ["Nombre:", "RAFA"],
+    ["Fecha de nacimiento:", "31/7/2026"],
+    ["Fin:", "16/12/2026"],
+    [null, null],
+    ["Fecha", "Evento", "Etiqueta", "Ofrecido", "Resto", "Cantidad", "Unidades", "Inicio", "Pausa", "Fin", "Duración", "Comentario"],
+    ["16/12/2026", "LM ‒ Izquierda", "", "-", "-", "0", "ml", "09:44", "-", "09:48", "3 min 47 seg", ""],
+    ["16/12/2026", "Sueño diurno", "", "-", "-", "-", "-", "08:58", "-", "09:16", "17 min 28 seg", ""],
+    ["16/12/2026", "Orina", "-", "-", "-", "0", "ml", "07:00", "-", "-", "-", ""],
+    ["15/12/2026", "Sueño nocturno", "", "-", "-", "-", "-", "19:42", "-", "06:56", "11 hr 13 min 15 seg", ""],
+    ["15/12/2026", "Deposición", "-", "-", "-", "-", "-", "18:28", "-", "-", "-", ""],
+    ["12/12/2026", "Baño", "-", "-", "-", "-", "-", "19:43", "-", "19:43", "3 seg", ""],
+  ];
+  const { events, skipped } = parseErby(rows);
+  assert.equal(skipped, 0);
+  assert.equal(events.length, 6);
+  const feed = events.find((e) => e.tipo === "teta");
+  assert.equal(feed.lado, "izq");
+  assert.equal(feed.inicio, new Date(2026, 11, 16, 9, 44).getTime());
+  assert.equal(feed.fin, new Date(2026, 11, 16, 9, 48).getTime());
+  const night = events.find((e) => e.sueno === "noche");
+  assert.equal(night.inicio, new Date(2026, 11, 15, 19, 42).getTime());
+  assert.equal(night.fin, new Date(2026, 11, 16, 6, 56).getTime()); // pasa al día siguiente
+  assert.equal(events.find((e) => e.tipo === "sueno" && e.sueno === "siesta").fin, new Date(2026, 11, 16, 9, 16).getTime());
+  assert.equal(events.find((e) => e.tipo === "pis").inicio, new Date(2026, 11, 16, 7, 0).getTime());
+});
