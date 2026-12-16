@@ -6,6 +6,7 @@ import { SLEEP_TABLE } from "./sleep-table.js";
 import { hhmm, dur, clock, ago, relative, dayKey, startOfDay, dayTitle, toLocalInput, fromLocalInput, ageText } from "./format.js";
 import { esc, toast, openModal } from "./ui.js";
 import { parseErby, readSpreadsheet } from "./importer.js";
+import { downloadExcel } from "./exporter.js";
 
 const $view = document.getElementById("view");
 const $modal = document.getElementById("modal");
@@ -545,6 +546,11 @@ function viewAjustes() {
       <div id="importResult"></div>
     </section>
     <section class="card">
+      <h2>Exportar a Excel</h2>
+      <p class="small muted">Baja todos los registros, desde el primero, en una planilla.</p>
+      <button class="btn wide" id="exportBtn">⬇️ Descargar Excel</button>
+    </section>
+    <section class="card">
       <h2>Cuenta</h2>
       <p class="small">Entraste como <b>${esc(state.user.email)}</b>${demoMode ? " (modo demo)" : ""}.</p>
       <p class="small muted">Para instalarla: en Chrome (Android o PC) abrí el menú ⋮ y tocá <b>Instalar app</b> o <b>Agregar a la pantalla principal</b>.</p>
@@ -607,6 +613,20 @@ function viewAjustes() {
   );
 
   $view.querySelector("#importFile").addEventListener("change", (e) => importFile(e.target.files[0]));
+  $view.querySelector("#exportBtn").addEventListener("click", async (e) => {
+    e.target.disabled = true;
+    e.target.textContent = "Preparando…";
+    try {
+      const all = await store.eventsBetween(0, Date.now() + DAY);
+      await downloadExcel(all, babyName(), memberName);
+      toast(`Listo: ${all.length} registros`);
+    } catch (err) {
+      console.error(err);
+      toast("No se pudo exportar");
+    }
+    e.target.disabled = false;
+    e.target.textContent = "⬇️ Descargar Excel";
+  });
   $view.querySelector("#logout").addEventListener("click", () => store.signOut());
 }
 
