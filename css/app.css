@@ -233,3 +233,24 @@ dialog::backdrop { background: rgba(0, 0, 0, .5); }
 }
 .toast[hidden] { display: none; }
 .toast button { background: none; border: 0; color: var(--brand); font-weight: 800; cursor: pointer; padding: 2px; }
+
+/* alimentación */
+:root { --c-izq: #f48fb1; --c-der: #81c784; }
+@media (prefers-color-scheme: light) { :root { --c-izq: #ec6f9c; --c-der: #5fb466; } }
+.breast { display: inline-block; vertical-align: middle; }
+.feeding h2 { margin-bottom: .2rem; }
+.feed-status { margin: 0 0 12px; color: var(--muted); }
+.feed-status b { color: var(--ink); }
+.feed-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.feed-btn {
+  position: relative; border: 0; border-radius: 20px; padding: 12px 6px 10px; cursor: pointer;
+  background: var(--card-2); display: flex; flex-direction: column; align-items: center; gap: 4px; font-weight: 800;
+  border-bottom: 4px solid var(--c); transition: transform .08s;
+}
+.feed-btn:active { transform: scale(.96); }
+.feed-btn.active { background: color-mix(in srgb, var(--c) 30%, var(--card-2)); }
+.feed-ico { width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center; background: color-mix(in srgb, var(--c) 18%, var(--card)); }
+.feed-ico.emoji { font-size: 2rem; }
+.feed-btn .dot { position: absolute; top: 8px; right: 12px; width: 14px; height: 14px; border-radius: 50%; background: var(--c); box-shadow: 0 0 0 3px var(--card-2); }
+.ev-ico .breast, .timer .breast { display: block; }
+.stat span .breast { margin: 0 1px; }

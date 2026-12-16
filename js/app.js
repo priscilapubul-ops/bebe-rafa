@@ -1,6 +1,6 @@
 import { store, demoMode, C } from "./store.js";
 import { defaults, pushConfig } from "./config.js";
-import { TYPES, SIDES, hasDuration } from "./types.js";
+import { TYPES, SIDES, hasDuration, breast, iconOf, colorOf } from "./types.js";
 import { age, predict, summary, nextLabel, alertDue, defaultSleepKind, isNight } from "./predict.js";
 import { SLEEP_TABLE } from "./sleep-table.js";
 import { hhmm, dur, clock, ago, relative, dayKey, startOfDay, dayTitle, toLocalInput, fromLocalInput, ageText } from "./format.js";
@@ -102,7 +102,7 @@ function editEvent(ev) {
     const start = e.inicio || Date.now();
     const fields = [];
     if (tipo === "teta") {
-      fields.push(`<div class="seg">${Object.entries(SIDES).map(([k, v]) => `<label><input type="radio" name="lado" value="${k}" ${(e.lado || "izq") === k ? "checked" : ""}><span>${v}</span></label>`).join("")}</div>`);
+      fields.push(`<div class="seg">${Object.entries(SIDES).map(([k, v]) => `<label><input type="radio" name="lado" value="${k}" ${(e.lado || "izq") === k ? "checked" : ""}><span>${breast(k, 22)} ${v}</span></label>`).join("")}</div>`);
     }
     if (tipo === "sueno") {
       const kind = e.sueno || defaultSleepKind(start);
@@ -185,8 +185,8 @@ function eventRow(e) {
       ? `${hhmm(e.inicio)} – ${hhmm(e.fin)} · ${dur(e.fin - e.inicio, { seconds: e.tipo === "teta" })}`
       : `${hhmm(e.inicio)} – <b class="live">en curso · <span data-since="${e.inicio}">${dur(Date.now() - e.inicio)}</span></b>`
     : hhmm(e.inicio);
-  return `<li class="ev" data-ev="${esc(e.id)}" style="--c:${t.color}">
-    <span class="ev-ico">${t.icon}</span>
+  return `<li class="ev" data-ev="${esc(e.id)}" style="--c:${colorOf(e)}">
+    <span class="ev-ico">${iconOf(e)}</span>
     <div class="ev-main"><div class="ev-title">${esc(eventTitle(e))}</div><div class="ev-time">${time}</div></div>
     <span class="avatar sm" title="${esc(memberName(e.por))}">${esc(initial(e.por))}</span>
   </li>`;
@@ -272,10 +272,10 @@ function runningCards() {
   const feed = running("teta");
   if (feed) {
     const other = feed.lado === "izq" ? "der" : "izq";
-    cards.push(`<section class="card timer" style="--c:${TYPES.teta.color}">
-      <span class="ev-ico">🤱</span>
+    cards.push(`<section class="card timer" style="--c:${colorOf(feed)}">
+      <span class="ev-ico">${breast(feed.lado, 36)}</span>
       <div class="grow"><div class="ev-title">Teta ${SIDES[feed.lado]?.toLowerCase()}</div><div class="clock" data-clock="${feed.inicio}">${clock(Date.now() - feed.inicio)}</div></div>
-      <button class="btn" data-side="${other}">⇄ ${SIDES[other]}</button>
+      <button class="btn" data-side="${other}">⇄ ${breast(other, 20)} ${SIDES[other]}</button>
       <button class="btn primary" data-act="stop-teta">■ Terminar</button>
     </section>`);
   }
@@ -285,36 +285,58 @@ function runningCards() {
 function tile(k, sub, act, extra = "") {
   const t = TYPES[k];
   return `<button class="tile ${extra}" style="--c:${t.color}" data-act="${act}">
-    <span class="tile-ico">${t.icon}</span><span class="tile-name">${t.label}${act.startsWith("side:") ? ` ${act.endsWith("izq") ? "izq." : "der."}` : ""}</span>
+    <span class="tile-ico">${t.icon}</span><span class="tile-name">${t.label}</span>
     <span class="tile-sub">${sub}</span></button>`;
 }
 
-function quickGrid() {
-  const lastFeed = lastOf("teta");
+// Alimentación: teta izquierda, teta derecha y mamadera juntas. Lo importante es cuánto pasó
+// desde que empezó la última toma (de cualquiera de las tres).
+function feedingCard() {
+  const isFeed = (e) => e.tipo === "teta" || e.tipo === "mamadera";
+  const last = [...state.events].reverse().find(isFeed);
   const feed = running("teta");
-  const nextSide = lastFeed && !feed ? (lastFeed.lado === "izq" ? "der" : "izq") : null;
-  const sinceFeed = (side) => {
-    const e = lastOf("teta", (x) => x.lado === side);
-    return e ? (e.fin ? ago(e.fin) : "en curso") : "aún no";
+  const lastBreast = lastOf("teta");
+  const what = last ? (last.tipo === "mamadera" ? `mamadera${last.ml ? ` ${last.ml} ml` : ""}` : `teta ${SIDES[last.lado]?.toLowerCase() || ""}`) : "";
+  const status = feed
+    ? `<b class="live">En curso · teta ${SIDES[feed.lado].toLowerCase()}</b>`
+    : last
+      ? `Última toma <b><span data-ago="${last.inicio}">${ago(last.inicio)}</span></b> · ${esc(what)} a las ${hhmm(last.inicio)}`
+      : "Todavía no hay tomas";
+  const side = (k) => {
+    const on = feed?.lado === k;
+    const dot = !feed && lastBreast?.lado === k;
+    return `<button class="feed-btn ${on ? "active" : ""}" style="--c:${colorOf({ tipo: "teta", lado: k })}" data-act="side:${k}" aria-label="Teta ${SIDES[k].toLowerCase()}">
+      ${dot ? `<i class="dot" title="Última teta"></i>` : ""}
+      <span class="feed-ico">${breast(k, 44)}</span><span>${SIDES[k]}</span></button>`;
   };
+  return `<section class="card feeding">
+    <div class="row"><h2 class="grow">Alimentación</h2></div>
+    <p class="small feed-status">${status}</p>
+    <div class="feed-row">
+      ${side("izq")}
+      ${side("der")}
+      <button class="feed-btn" style="--c:${TYPES.mamadera.color}" data-act="form:mamadera"><span class="feed-ico emoji">🍼</span><span>Mamadera</span></button>
+    </div>
+    ${lastBreast && !feed ? `<p class="tiny muted">El punto marca la última teta: ${SIDES[lastBreast.lado].toLowerCase()}.</p>` : ""}
+  </section>`;
+}
+
+function quickGrid() {
   const sleep = running("sueno");
   const lastSleep = lastOf("sueno", (e) => e.fin);
   const sub = (k) => {
     const e = lastOf(k);
     return e ? ago(e.inicio) : "aún no";
   };
-  return `<section class="grid">
-    ${tile("teta", sinceFeed("izq"), "side:izq", `${nextSide === "izq" ? "suggest" : ""} ${feed?.lado === "izq" ? "active" : ""}`)}
-    ${tile("teta", sinceFeed("der"), "side:der", `${nextSide === "der" ? "suggest" : ""} ${feed?.lado === "der" ? "active" : ""}`)}
-    ${tile("sueno", sleep ? "durmiendo" : lastSleep ? `despierto ${ago(lastSleep.fin).replace("hace ", "hace ")}` : "aún no", sleep ? "wake" : "sleep", sleep ? "active" : "")}
+  return `${feedingCard()}
+  <section class="grid">
+    ${tile("sueno", sleep ? "durmiendo" : lastSleep ? `despierto ${ago(lastSleep.fin)}` : "aún no", sleep ? "wake" : "sleep", sleep ? "active" : "")}
     ${tile("pis", sub("pis"), "log:pis")}
     ${tile("caca", sub("caca"), "log:caca")}
     ${tile("vomito", sub("vomito"), "log:vomito")}
     ${tile("bano", sub("bano"), "log:bano")}
-    ${tile("mamadera", sub("mamadera"), "form:mamadera")}
     ${tile("solidos", sub("solidos"), "form:solidos")}
-  </section>
-  ${nextSide ? `<p class="small muted center">Sugerencia: la próxima toma empezar por la <b>${SIDES[nextSide].toLowerCase()}</b></p>` : ""}`;
+  </section>`;
 }
 
 // Totales de un día (los sueños y tomas que cruzan la medianoche cuentan solo la parte del día).
@@ -346,8 +368,7 @@ function todayCard() {
   return `<section class="card">
     <h2>Hoy</h2>
     <div class="stats">
-      ${item("teta", t.teta, t.tetaMin ? dur(t.tetaMin) : "tomas")}
-      ${t.mamadera ? item("mamadera", t.mamadera, t.ml ? `${t.ml} ml` : "") : ""}
+      <div class="stat"><span>${breast("izq", 22)}${breast("der", 22)}</span><b>${t.teta + t.mamadera}</b><small>tomas${t.tetaMin ? ` · ${dur(t.tetaMin)} teta` : ""}${t.ml ? ` · ${t.ml} ml` : ""}</small></div>
       ${t.solidos ? item("solidos", t.solidos, "comidas") : ""}
       ${item("sueno", dur(t.sueno) || "0 min", `${t.siestas} siesta${t.siestas === 1 ? "" : "s"}`)}
       ${item("pis", t.pis, "pis")}
@@ -725,6 +746,7 @@ function tick() {
   const now = Date.now();
   document.querySelectorAll("[data-clock]").forEach((el) => (el.textContent = clock(now - Number(el.dataset.clock))));
   document.querySelectorAll("[data-since]").forEach((el) => (el.textContent = dur(now - Number(el.dataset.since))));
+  document.querySelectorAll("[data-ago]").forEach((el) => (el.textContent = ago(Number(el.dataset.ago), now)));
 }
 setInterval(tick, 1000);
 setInterval(() => {
