@@ -290,17 +290,18 @@ function tile(k, sub, act, extra = "") {
 }
 
 // Alimentación: teta izquierda, teta derecha y mamadera juntas. Lo importante es cuánto pasó
-// desde que empezó la última toma (de cualquiera de las tres).
+// desde que terminó la última toma (de cualquiera de las tres; la mamadera cuenta desde su hora).
+const feedEnd = (e) => e.fin || e.inicio;
 function feedingCard() {
-  const isFeed = (e) => e.tipo === "teta" || e.tipo === "mamadera";
-  const last = [...state.events].reverse().find(isFeed);
+  const isFeed = (e) => (e.tipo === "teta" && e.fin) || e.tipo === "mamadera";
+  const last = state.events.filter(isFeed).reduce((best, e) => (!best || feedEnd(e) > feedEnd(best) ? e : best), null);
   const feed = running("teta");
   const lastBreast = lastOf("teta");
   const what = last ? (last.tipo === "mamadera" ? `mamadera${last.ml ? ` ${last.ml} ml` : ""}` : `teta ${SIDES[last.lado]?.toLowerCase() || ""}`) : "";
   const status = feed
     ? `<b class="live">En curso · teta ${SIDES[feed.lado].toLowerCase()}</b>`
     : last
-      ? `Última toma <b><span data-ago="${last.inicio}">${ago(last.inicio)}</span></b> · ${esc(what)} a las ${hhmm(last.inicio)}`
+      ? `Terminó de tomar <b><span data-ago="${feedEnd(last)}">${ago(feedEnd(last))}</span></b> · ${esc(what)}, a las ${hhmm(feedEnd(last))}`
       : "Todavía no hay tomas";
   const side = (k) => {
     const on = feed?.lado === k;
