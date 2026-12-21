@@ -7,11 +7,16 @@ export const hhmm = (ms) => {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
 
-// 95 min → "1 h 35 min"
+// 95 min → "1 h 35 min" · 28 h → "1 día y 4 horas"
 export function dur(ms, { seconds = false } = {}) {
   if (ms == null || ms < 0) return "";
   const totalSec = Math.round(ms / 1000);
   const h = Math.floor(totalSec / 3600);
+  if (h >= 24) {
+    const d = Math.floor(h / 24);
+    const rh = h % 24;
+    return `${d} ${d === 1 ? "día" : "días"}${rh ? ` y ${rh} ${rh === 1 ? "hora" : "horas"}` : ""}`;
+  }
   const m = Math.floor((totalSec % 3600) / 60);
   const s = totalSec % 60;
   if (seconds && h === 0 && m < 10) return m ? `${m} min ${s} s` : `${s} s`;
@@ -30,8 +35,7 @@ export function clock(ms) {
 export function ago(ms, now = Date.now()) {
   const diff = now - ms;
   if (diff < MIN) return "recién";
-  if (diff < 48 * 3600_000) return `hace ${dur(diff)}`;
-  return `hace ${Math.floor(diff / 86400_000)} días`;
+  return `hace ${dur(diff)}`;
 }
 
 // "en 25 min" / "hace 5 min"

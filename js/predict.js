@@ -115,30 +115,16 @@ export function model(birth, events, now = Date.now()) {
   return { months, table: t, naps, windows, bedWindow, napLengths, bedtime, days };
 }
 
-// Qué viene ahora: si está dormido, o cuándo sería el próximo sueño (y el resto del día).
-export function predict(birth, events, now = Date.now()) {
-  const m = model(birth, events, now);
-  const sleeps = events.filter((e) => e.tipo === "sueno").sort((a, b) => a.inicio - b.inicio);
-  const open = sleeps.filter((s) => !s.fin && s.inicio <= now).pop();
-  if (open) return { asleep: true, since: open.inicio, kind: isNight(open) ? "noche" : "siesta", model: m, plan: [] };
-  const done = sleeps.filter((s) => s.fin && s.fin <= now);
-  const last = done[done.length - 1];
-  if (!last || now - last.fin > 16 * HOUR) return { asleep: false, next: null, model: m, plan: [] };
-
-  // Siestas hechas desde que se despertó a la mañana.
-  let napsDone = 0;
-  for (let k = done.length - 1; k >= 0 && !isNight(done[k]); k--) napsDone++;
-
+// Arma el resto del día a partir de un despertar (real o previsto) y de las siestas ya hechas.
+function planFrom(m, wake, napsDone) {
   const plan = [];
-  let wake = last.fin;
   let i = napsDone;
   for (let guard = 0; guard < 10; guard++) {
     const napStart = i < m.naps ? wake + m.windows[i].value * MIN : null;
     const minutesOfDay = napStart && new Date(napStart).getHours() * 60 + new Date(napStart).getMinutes();
     // Si ya hizo todas las siestas, o la siesta caería muy cerca de la hora de dormir, toca la noche.
     if (!napStart || minutesOfDay > m.bedtime - 60) {
-      let bed = wake + m.bedWindow.value * MIN;
-      plan.push({ kind: "noche", start: bed, end: null, number: null });
+      plan.push({ kind: "noche", start: wake + m.bedWindow.value * MIN, end: null, number: null });
       break;
     }
     const len = m.napLengths[i] * MIN;
@@ -146,6 +132,36 @@ export function predict(birth, events, now = Date.now()) {
     wake = napStart + len;
     i++;
   }
+  return plan;
+}
+
+// Siestas hechas desde que se despertó a la mañana (contando hacia atrás hasta el último sueño de noche).
+function napsSinceMorning(done) {
+  let n = 0;
+  for (let k = done.length - 1; k >= 0 && !isNight(done[k]); k--) n++;
+  return n;
+}
+
+// Qué viene ahora: si está dormido, o cuándo sería el próximo sueño (y el resto del día).
+export function predict(birth, events, now = Date.now()) {
+  const m = model(birth, events, now);
+  const sleeps = events.filter((e) => e.tipo === "sueno").sort((a, b) => a.inicio - b.inicio);
+  const open = sleeps.filter((s) => !s.fin && s.inicio <= now).pop();
+  const done = sleeps.filter((s) => s.fin && s.fin <= now);
+  if (open) {
+    const kind = isNight(open) ? "noche" : "siesta";
+    if (kind === "noche") return { asleep: true, since: open.inicio, kind, model: m, plan: [] };
+    // En siesta: se estima cuándo se despierta y desde ahí sigue el resto del día.
+    const number = napsSinceMorning(done.filter((s) => s.inicio < open.inicio)) + 1;
+    const len = m.napLengths[Math.min(number, m.naps) - 1] * MIN;
+    const wakeAt = Math.max(open.inicio + len, now + MIN);
+    const plan = planFrom(m, wakeAt, number);
+    return { asleep: true, since: open.inicio, kind, number, wakeAt, model: m, plan };
+  }
+  const last = done[done.length - 1];
+  if (!last || now - last.fin > 16 * HOUR) return { asleep: false, next: null, model: m, plan: [] };
+  const napsDone = napsSinceMorning(done);
+  const plan = planFrom(m, last.fin, napsDone);
   return { asleep: false, next: plan[0] || null, lastWake: last.fin, napsDone, model: m, plan };
 }
 
