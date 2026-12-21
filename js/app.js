@@ -7,6 +7,7 @@ import { hhmm, dur, clock, ago, relative, dayKey, startOfDay, dayTitle, toLocalI
 import { esc, toast, openModal } from "./ui.js";
 import { parseErby, readSpreadsheet } from "./importer.js";
 import { downloadExcel } from "./exporter.js";
+import { ALLERGENS, ALLERGEN_IDS, allergen, CANTIDADES, SINTOMAS, GRAVEDAD, VECES, ESTADOS, hasAllergens, statusOf, allStatus, puedeCombinar, describeReaction } from "./allergens.js";
 
 const $view = document.getElementById("view");
 const $modal = document.getElementById("modal");
@@ -26,6 +27,8 @@ const state = {
   olderFrom: null,
   prefs: null,
   savedPrediction: undefined,
+  allergenEvents: [], // todas las veces que comió un alérgeno, desde la primera
+  allergenState: null, // bebeEstado/alergenos: cuándo se sacó de pausa cada uno
   filter: "",
   unsub: [],
 };
@@ -96,6 +99,7 @@ async function startSleep() {
 
 // ---------- formulario ----------
 function editEvent(ev) {
+  if (hasAllergens(ev)) return allergenForm(ev);
   const isNew = !ev.id;
   let tipo = ev.tipo || "pis";
   const body = () => {
@@ -175,6 +179,7 @@ function eventTitle(e) {
   if (e.tipo === "teta") return `Teta ${SIDES[e.lado]?.toLowerCase() || ""}`.trim();
   if (e.tipo === "sueno") return isNight(e) ? "Sueño nocturno" : "Siesta";
   if (e.tipo === "mamadera") return `Mamadera${e.ml ? ` · ${e.ml} ml` : ""}`;
+  if (hasAllergens(e)) return `${e.reaccion ? "⚠️ " : ""}${e.alergenos.map((id) => allergen(id).label).join(", ")}${e.cantidad ? ` · ${CANTIDADES[e.cantidad].toLowerCase()}` : ""}`;
   if (e.tipo === "solidos") return `Sólidos${e.nota ? ` · ${e.nota}` : ""}`;
   return t.label;
 }
@@ -725,6 +730,201 @@ function viewLogin(error) {
   );
 }
 
+// ---------- alérgenos ----------
+const liberado = () => state.allergenState?.liberado || {};
+const fechaHora = (ms) => `${dayTitle(ms)} · ${hhmm(ms)}`;
+
+function progressDots(veces) {
+  return `<span class="dots" aria-label="${Math.min(veces, VECES)} de ${VECES}">${Array.from({ length: VECES }, (_, i) => `<i class="${i < veces ? "on" : ""}"></i>`).join("")}</span>`;
+}
+
+function viewAlergenos() {
+  const st = allStatus(state.allergenEvents, liberado());
+  const count = (k) => ALLERGENS.filter((a) => st[a.id].estado === k).length;
+  const card = (a) => {
+    const s = st[a.id];
+    const e = ESTADOS[s.estado];
+    const sub = s.estado === "reaccion" ? "en pausa" : s.ultima ? `última: ${ago(s.ultima)}` : "aún no";
+    return `<button class="tile al-tile ${s.estado}" style="--c:${e.color}" data-al="${a.id}">
+      <span class="tile-ico">${a.icon}</span><span class="tile-name">${esc(a.label)}</span>
+      <span class="al-state">${e.label}</span>
+      ${s.estado === "reaccion" ? `<span class="al-count">⚠️ ${Math.min(s.veces, VECES)} de ${VECES}</span>` : `${progressDots(s.veces)}<span class="al-count">${Math.min(s.veces, VECES)} de ${VECES}</span>`}
+      <span class="tile-sub">${sub}</span></button>`;
+  };
+  $view.innerHTML = `
+    <section class="card">
+      <div class="row"><h2 class="grow">Alérgenos</h2><button class="btn primary" id="alAdd">+ Lo comió</button></div>
+      <p class="small muted">Cada alérgeno se ofrece solo hasta que lo comió ${VECES} veces sin reacción. Tocá uno para cargarlo o ver su historial.</p>
+      <div class="stats al-stats">
+        ${Object.entries(ESTADOS).map(([k, e]) => `<div class="stat" style="--c:${e.color}"><span class="al-key"></span><b>${count(k)}</b><small>${e.label.toLowerCase()}</small></div>`).join("")}
+      </div>
+    </section>
+    <section class="grid al-grid">${ALLERGENS.map(card).join("")}</section>`;
+  $view.querySelector("#alAdd").addEventListener("click", () => allergenForm({ inicio: Date.now() }));
+  $view.querySelectorAll("[data-al]").forEach((b) => b.addEventListener("click", () => allergenDetail(b.dataset.al)));
+}
+
+function allergenDetail(id) {
+  const a = allergen(id);
+  const s = statusOf(id, state.allergenEvents, liberado());
+  const e = ESTADOS[s.estado];
+  const row = (x) => {
+    const others = x.alergenos.filter((o) => o !== id).map((o) => allergen(o).label);
+    const what = [CANTIDADES[x.cantidad], x.forma, others.length ? `con ${others.join(", ")}` : ""].filter(Boolean).join(" · ");
+    return `<li class="ev" data-alev="${esc(x.id)}" style="--c:${x.reaccion ? ESTADOS.reaccion.color : ESTADOS.incorporado.color}">
+      <span class="ev-ico">${x.reaccion ? "⚠️" : "✓"}</span>
+      <div class="ev-main"><div class="ev-title">${esc(fechaHora(x.inicio))}</div>
+        <div class="ev-time">${esc(what || "Sin detalle")}</div>
+        ${x.reaccion ? `<div class="ev-time late">Reacción${x.reaccion.inicio ? ` a las ${hhmm(x.reaccion.inicio)}` : ""}: ${esc(describeReaction(x.reaccion))}</div>` : ""}
+      </div>
+      <span class="avatar sm" title="${esc(memberName(x.por))}">${esc(initial(x.por))}</span>
+    </li>`;
+  };
+  const pausa = s.enPausa
+    ? `<div class="al-alert">
+        <p><b>En pausa.</b> Tuvo una reacción ${esc(dayTitle(s.ultimaReaccion.inicio).toLowerCase())}${s.ultimaReaccion.reaccion?.gravedad ? ` (${esc(GRAVEDAD[s.ultimaReaccion.reaccion.gravedad].toLowerCase())})` : ""}. Queda así hasta que alguien lo saque de pausa, por ejemplo después de hablar con la pediatra.</p>
+        <button type="button" class="btn wide" id="alFree">Sacar de pausa</button>
+      </div>`
+    : "";
+  openModal(
+    `<div class="sheet">
+      <div class="row"><span class="al-big">${a.icon}</span><div class="grow"><h3 class="al-title">${esc(a.label)}</h3>
+        <span class="pill" style="--c:${e.color}">${e.label}</span> <span class="small muted">${Math.min(s.veces, VECES)} de ${VECES} veces sin reacción${s.veces > VECES ? ` (lleva ${s.veces})` : ""}</span></div></div>
+      ${pausa}
+      <button type="button" class="btn primary wide" id="alEat">+ Lo comió</button>
+      <h3 class="day">Historial</h3>
+      ${s.registros.length ? `<ul class="evs">${[...s.registros].reverse().map(row).join("")}</ul>` : `<p class="empty">Todavía no lo probó.</p>`}
+      <div class="row"><span class="grow"></span><button type="button" class="btn ghost" data-close>Cerrar</button></div>
+    </div>`,
+    (root) => {
+      root.querySelector("#alEat").addEventListener("click", () => allergenForm({ inicio: Date.now(), alergenos: [id] }, id));
+      root.querySelectorAll("[data-alev]").forEach((el) =>
+        el.addEventListener("click", () => {
+          const x = s.registros.find((r) => r.id === el.dataset.alev);
+          if (x) allergenForm(x, id);
+        })
+      );
+      root.querySelector("#alFree")?.addEventListener("click", async () => {
+        if (!confirm(`¿Sacar ${a.label.toLowerCase()} de pausa? Sigue contando desde ${Math.min(s.veces, VECES)} de ${VECES}.`)) return;
+        try {
+          await store.saveDoc(`${C.state}/alergenos`, { liberado: { ...liberado(), [id]: { at: Date.now(), por: state.user.email } } });
+          toast(`${a.label}: fuera de pausa`);
+          allergenDetail(id);
+        } catch (err) {
+          console.error(err);
+          toast("No se pudo guardar. Probá de nuevo.");
+        }
+      });
+    }
+  );
+}
+
+// Cargar o corregir una vez que comió un alérgeno (se guarda como registro de Sólidos).
+// `back`: alérgeno cuyo detalle se vuelve a mostrar al terminar.
+function allergenForm(ev, back = null) {
+  const isNew = !ev.id;
+  let selected = [...(ev.alergenos || [])];
+  const others = state.allergenEvents.filter((x) => x.id !== ev.id);
+  const st = allStatus(others, liberado());
+  const r = ev.reaccion || null;
+  const start = ev.inicio || Date.now();
+  const chips = () =>
+    ALLERGENS.map((a) => {
+      const s = st[a.id];
+      return `<button type="button" class="chip ${selected.includes(a.id) ? "on" : ""}" data-pick="${a.id}">${a.icon} ${esc(a.label)}${s.estado === "incorporado" ? " ✓" : s.estado === "reaccion" ? " ⚠️" : ""}</button>`;
+    }).join("");
+  const check = () => (selected.length ? puedeCombinar(selected, others, liberado()) : null);
+  const warnPaused = () => selected.filter((id) => st[id].estado === "reaccion").map((id) => allergen(id).label);
+  const radios = (name, opts, value) => `<div class="seg">${Object.entries(opts).map(([k, v]) => `<label><input type="radio" name="${name}" value="${k}" ${value === k ? "checked" : ""}><span>${v}</span></label>`).join("")}</div>`;
+  openModal(
+    `<form method="dialog" class="sheet" id="alForm">
+      <h3>${isNew ? "🥣 Comió un alérgeno" : "🥣 Alérgeno"}</h3>
+      <div class="fields">
+        <div><div class="lbl">¿Cuál?</div><div class="chips" id="alPick">${chips()}</div>
+          <p class="small late" id="alErr" hidden></p><p class="small muted" id="alPaused" hidden></p></div>
+        <label>Fecha y hora<input type="datetime-local" name="inicio" value="${toLocalInput(start)}" required></label>
+        <div><div class="lbl">Cantidad</div>${radios("cantidad", CANTIDADES, ev.cantidad || "probadita")}</div>
+        <label>Forma <small>(opcional)</small><input name="forma" value="${esc(ev.forma || "")}" placeholder="Huevo duro, en torta…"></label>
+        <label class="switch"><input type="checkbox" name="hubo" id="alHubo" ${r ? "checked" : ""}><span>Tuvo una reacción</span></label>
+        <div class="fields al-reaction" id="alReaction" ${r ? "" : "hidden"}>
+          <div><div class="lbl">Síntomas</div><div class="checks">${Object.entries(SINTOMAS).map(([k, v]) => `<label><input type="checkbox" name="sintomas" value="${k}" ${r?.sintomas?.includes(k) ? "checked" : ""}><span>${v}</span></label>`).join("")}</div></div>
+          <div><div class="lbl">Gravedad</div>${radios("gravedad", GRAVEDAD, r?.gravedad || "leve")}</div>
+          <label>¿A qué hora empezó?<input type="datetime-local" name="rinicio" value="${toLocalInput(r?.inicio || start)}"></label>
+          <label>Nota <small>(opcional)</small><input name="rnota" value="${esc(r?.nota || "")}" placeholder="Qué pasó, qué hicieron…"></label>
+        </div>
+      </div>
+      ${!isNew && ev.por ? `<p class="muted small">Cargado por ${esc(memberName(ev.por))}</p>` : ""}
+      <div class="row">
+        ${isNew ? "" : `<button type="button" class="btn danger" id="alDelete">Borrar</button>`}
+        <span class="grow"></span>
+        <button type="button" class="btn ghost" id="alCancel">Cancelar</button>
+        <button class="btn primary" value="ok" id="alSave">Guardar</button>
+      </div>
+    </form>`,
+    (root) => {
+      const done = () => (back ? allergenDetail(back) : $modal.close());
+      const refresh = () => {
+        root.querySelector("#alPick").innerHTML = chips();
+        bindChips();
+        const err = check();
+        const $err = root.querySelector("#alErr");
+        $err.hidden = !err;
+        $err.textContent = err || "";
+        const paused = warnPaused();
+        const $p = root.querySelector("#alPaused");
+        $p.hidden = !paused.length;
+        $p.textContent = paused.length ? `${paused.join(", ")} está en pausa por una reacción. Se guarda igual, pero no suma hasta que lo saquen de pausa.` : "";
+      };
+      const bindChips = () =>
+        root.querySelectorAll("[data-pick]").forEach((b) =>
+          b.addEventListener("click", () => {
+            const id = b.dataset.pick;
+            selected = selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id];
+            refresh();
+          })
+        );
+      refresh();
+      root.querySelector("#alHubo").addEventListener("change", (e) => (root.querySelector("#alReaction").hidden = !e.target.checked));
+      root.querySelector("#alCancel").addEventListener("click", done);
+      root.querySelector("#alDelete")?.addEventListener("click", async () => {
+        if (!confirm("¿Borrar este registro?")) return;
+        await store.deleteEvent(ev.id);
+        state.allergenEvents = state.allergenEvents.filter((x) => x.id !== ev.id);
+        toast("Borrado");
+        done();
+      });
+      root.querySelector("#alForm").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (!selected.length) return toast("Elegí un alérgeno");
+        const err = check();
+        if (err) return toast(err);
+        const f = new FormData(e.target);
+        const out = {
+          tipo: "solidos",
+          inicio: fromLocalInput(f.get("inicio")),
+          alergenos: ALLERGEN_IDS.filter((id) => selected.includes(id)),
+          cantidad: f.get("cantidad"),
+          forma: (f.get("forma") || "").trim(),
+          reaccion: null,
+        };
+        if (!out.inicio) return toast("Falta la hora");
+        if (f.get("hubo")) {
+          const rinicio = fromLocalInput(f.get("rinicio")) || out.inicio;
+          if (rinicio < out.inicio) return toast("La reacción empieza antes de que lo comiera");
+          out.reaccion = { sintomas: f.getAll("sintomas"), gravedad: f.get("gravedad"), inicio: rinicio, nota: (f.get("rnota") || "").trim() };
+        }
+        if (ev.id) out.id = ev.id;
+        const id = await save(out, out.reaccion ? "Guardado · queda en pausa" : "Guardado");
+        if (!id) return;
+        // Que se vea ya en el detalle, sin esperar a que llegue la actualización.
+        const saved = { ...ev, ...out, id, por: ev.por || state.user.email };
+        state.allergenEvents = [...state.allergenEvents.filter((x) => x.id !== id), saved].sort((a, b) => a.inicio - b.inicio);
+        done();
+      });
+    }
+  );
+}
+
 // ---------- encabezado, navegación y avisos ----------
 function renderHeader() {
   const a = age(birth());
@@ -732,7 +932,7 @@ function renderHeader() {
     <div><div class="baby-name">${esc(babyName())}</div><div class="baby-age">${ageText(a)}</div></div>`;
 }
 
-const routes = { inicio: viewInicio, historial: viewHistorial, sueno: viewSueno, ajustes: viewAjustes };
+const routes = { inicio: viewInicio, historial: viewHistorial, alergenos: viewAlergenos, sueno: viewSueno, ajustes: viewAjustes };
 
 function render() {
   if (!state.user) return;
@@ -819,6 +1019,7 @@ setInterval(() => {
 }, 60_000);
 
 window.addEventListener("hashchange", render);
+$modal.addEventListener("close", render); // lo que cambió con el diálogo abierto se ve al cerrarlo
 document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && render());
 
 function startSession() {
@@ -838,6 +1039,14 @@ function startSession() {
     store.subscribeDoc(`${C.prefs}/${state.user.email}`, (p) => {
       state.prefs = p;
       ongoingNotice();
+    }),
+    store.subscribeAllergenEvents(ALLERGEN_IDS, (list) => {
+      state.allergenEvents = list.sort((a, b) => a.inicio - b.inicio);
+      if (!$modal.open) render();
+    }),
+    store.subscribeDoc(`${C.state}/alergenos`, (d) => {
+      state.allergenState = d;
+      if (!$modal.open) render();
     }),
     store.subscribeDoc(`${C.state}/prediccion`, (p) => {
       state.savedPrediction = p || null;

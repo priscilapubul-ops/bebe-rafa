@@ -88,6 +88,18 @@ function firebaseStore() {
       return () => unsub();
     },
 
+    // Todos los registros con alguno de estos alérgenos, desde el primero, en vivo.
+    // Son pocos (solo las veces que comió un alérgeno), así que no gasta la cuota de lecturas.
+    subscribeAllergenEvents(ids, cb) {
+      let unsub = () => {};
+      ready.then(() => {
+        const q = fs.query(fs.collection(db, C.events), fs.where("alergenos", "array-contains-any", ids));
+        unsub = fs.onSnapshot(q, (snap) => cb(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
+          (err) => console.error("Error leyendo alérgenos", err));
+      });
+      return () => unsub();
+    },
+
     // Eventos entre dos fechas (para el historial viejo).
     async eventsBetween(from, to) {
       await ready;
@@ -182,6 +194,12 @@ function demoStore() {
     },
     subscribeEvents(days, cb) {
       const fn = (data) => cb(evList(data).filter((e) => e.inicio >= Date.now() - days * DAY));
+      listeners.add(fn);
+      fn(load());
+      return () => listeners.delete(fn);
+    },
+    subscribeAllergenEvents(ids, cb) {
+      const fn = (data) => cb(evList(data).filter((e) => (e.alergenos || []).some((a) => ids.includes(a))));
       listeners.add(fn);
       fn(load());
       return () => listeners.delete(fn);
