@@ -1,6 +1,6 @@
 // Service worker: hace que la app se pueda instalar y muestra los avisos.
 // Al publicar una versión nueva, subí el número de VERSION.
-const VERSION = "bebe-v6";
+const VERSION = "bebe-v7";
 const FILES = [
   "./",
   "index.html",
@@ -16,6 +16,7 @@ const FILES = [
   "js/sleep-table.js",
   "js/importer.js",
   "js/exporter.js",
+  "js/allergens.js",
   "icons/icon-192.png",
   "icons/icon-512.png",
   "fonts/nunito-latin-400-normal.woff2",

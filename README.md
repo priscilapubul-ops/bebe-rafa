@@ -6,6 +6,7 @@ App instalable (PWA) para seguir al bebé entre varias personas: sueño, teta (l
 
 - **Inicio:** predicción de la próxima siesta (o de la hora de dormir) con la barra del día, cronómetro de teta y de sueño, botones de un toque para cada registro (con "Deshacer" y "Editar"), totales de hoy y últimos registros.
 - **Historial:** todos los registros por día, con filtro por tipo. Se puede corregir o borrar cualquiera.
+- **Alérgenos:** los 9 habituales (leche de vaca, huevo, maní, frutos secos, trigo/gluten, soja, pescado, mariscos, sésamo) con su estado: no probado, probando, incorporado (3 veces sin reacción) o con reacción. Cada vez que come uno se guarda como Sólidos, con cantidad, forma y, si hubo, la reacción. Se ofrecen de a uno hasta estar incorporados; una reacción lo deja en pausa hasta que alguien lo saque a mano. Lógica en `js/allergens.js`.
 - **Sueño:** la referencia para la edad, lo que usa para predecir y los últimos 7 días.
 - **Ajustes:** datos del bebé, avisos de cada persona, quiénes cargan datos e importación desde Erby.
 
@@ -27,6 +28,7 @@ Sin compilación: HTML, CSS y JavaScript que se publican tal cual.
 | `js/app.js` | Pantallas |
 | `js/store.js` | Datos (Firebase, o modo demo con `?demo`) |
 | `js/predict.js`, `js/sleep-table.js` | Predicción y tabla por edad |
+| `js/allergens.js` | Alérgenos: estados y regla de ofrecerlos de a uno |
 | `js/importer.js` | Importar el Excel de Erby |
 | `js/config.js` | Datos de Firebase (los mismos de Ga-Rafa) |
 | `firestore.rules` | Reglas de seguridad (hogar + bebé) |
