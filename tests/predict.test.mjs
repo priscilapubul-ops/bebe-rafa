@@ -37,11 +37,27 @@ test("sin datos usa la tabla: 4 meses, despierto 6:56 → 1.ª siesta a los 90 m
   assert.ok(p.plan.filter((x) => x.kind === "siesta").length <= 3);
 });
 
-test("dormido: lo dice y no predice", () => {
-  const events = [sleep(at(16, 9), null, "siesta")];
-  const p = predict("2026-07-31", events, at(16, 9, 30));
+test("en siesta: estima cuándo se despierta y sigue mostrando el resto del día", () => {
+  const events = [sleep(at(15, 19, 42), at(16, 6, 56), "noche"), sleep(at(16, 8, 30), at(16, 9, 30), "siesta"), sleep(at(16, 13, 31), null, "siesta")];
+  const p = predict("2026-07-31", events, at(16, 13, 49));
   assert.equal(p.asleep, true);
+  assert.equal(p.number, 2);
+  assert.ok(p.wakeAt > at(16, 13, 49));
+  assert.ok(p.plan.length >= 1);
+  assert.ok(p.plan[0].start > p.wakeAt);
+  assert.equal(p.plan.at(-1).kind, "noche");
   assert.deepEqual(summary(p), { asleep: true, start: null, kind: null, number: null });
+});
+
+test("de noche: no predice siestas", () => {
+  const p = predict("2026-07-31", [sleep(at(16, 20), null, "noche")], at(16, 22));
+  assert.equal(p.asleep, true);
+  assert.deepEqual(p.plan, []);
+});
+
+test("siesta pasada de largo: el despertar estimado no queda en el pasado", () => {
+  const p = predict("2026-07-31", [sleep(at(15, 19), at(16, 7), "noche"), sleep(at(16, 9), null, "siesta")], at(16, 12));
+  assert.ok(p.wakeAt > at(16, 12));
 });
 
 test("aprende de los datos reales y se acerca a ellos", () => {

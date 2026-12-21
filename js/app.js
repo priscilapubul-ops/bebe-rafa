@@ -247,7 +247,7 @@ function predictionCard() {
   let head;
   if (p.asleep) {
     head = `<div class="pred-main">😴 ${p.kind === "noche" ? "Durmiendo (noche)" : "En siesta"} desde ${hhmm(p.since)}</div>
-      <div class="pred-sub"><span data-since="${p.since}">${dur(Date.now() - p.since)}</span></div>
+      <div class="pred-sub"><span data-since="${p.since}">${dur(Date.now() - p.since)}</span>${p.wakeAt ? ` · se despertaría a eso de las ${hhmm(p.wakeAt)}` : ""}</div>
       <button class="btn primary wide" data-act="wake">☀️ Se despertó</button>`;
   } else if (p.next) {
     const late = p.next.start < Date.now();
@@ -259,11 +259,14 @@ function predictionCard() {
       <button class="btn wide" data-act="add-sleep">Cargar un sueño</button>`;
   }
   const today = startOfDay(Date.now());
+  // En siesta, lo que falta de la siesta actual también se dibuja como previsto.
+  const barPlan = p.wakeAt ? [{ kind: "siesta", start: Date.now(), end: p.wakeAt }, ...p.plan] : p.plan;
+  const showRest = p.asleep ? p.plan.length > 0 : p.plan.length > 1;
   return `<section class="card pred">
     <h2>Predicción de sueño</h2>
     ${head}
-    ${dayBar(today, state.events, p.plan)}
-    ${p.plan.length > 1 ? `<p class="small muted">Resto del día: ${p.plan.map((x) => `${hhmm(x.start)} ${x.kind === "noche" ? "noche" : `siesta ${x.number}`}`).join(" · ")}</p>` : ""}
+    ${dayBar(today, state.events, barPlan)}
+    ${showRest ? `<p class="small muted">Resto del día: ${p.plan.map((x) => `${hhmm(x.start)} ${x.kind === "noche" ? "noche" : `siesta ${x.number}`}`).join(" · ")}</p>` : ""}
     <p class="tiny muted">${basis}</p>
   </section>`;
 }
@@ -525,6 +528,7 @@ function viewAjustes() {
       <label>Cuánto antes
         <select id="napMin">${[5, 10, 15, 20, 30].map((n) => `<option value="${n}" ${(prefs.minutos ?? 15) === n ? "selected" : ""}>${n} min</option>`).join("")}</select>
       </label>
+      <label class="switch"><input type="checkbox" id="ongoing" ${prefs.enCurso !== false ? "checked" : ""}><span>Mostrar en la barra de notificaciones lo que está en curso (teta, sueño)</span></label>
       <button class="btn ${pushOn ? "" : "primary"} wide" id="pushBtn">${pushOn ? "✓ Avisos activados en este dispositivo" : "Activar avisos en este dispositivo"}</button>
     </section>
     <section class="card">
@@ -569,13 +573,16 @@ function viewAjustes() {
   });
 
   const savePrefs = async () => {
-    const value = { siesta: $view.querySelector("#napAlert").checked, minutos: Number($view.querySelector("#napMin").value) };
+    const value = { siesta: $view.querySelector("#napAlert").checked, minutos: Number($view.querySelector("#napMin").value), enCurso: $view.querySelector("#ongoing").checked };
     await store.saveDoc(`${C.prefs}/${state.user.email}`, value);
-    toast(value.siesta ? `Te aviso ${value.minutos} min antes` : "Aviso desactivado");
+    state.prefs = { ...state.prefs, ...value };
+    ongoingNotice();
+    toast(value.siesta ? `Te aviso ${value.minutos} min antes` : "Aviso de siesta desactivado");
     if (value.siesta && !pushOn) toast("Tocá “Activar avisos en este dispositivo”");
   };
   $view.querySelector("#napAlert").addEventListener("change", savePrefs);
   $view.querySelector("#napMin").addEventListener("change", savePrefs);
+  $view.querySelector("#ongoing").addEventListener("change", savePrefs);
   $view.querySelector("#pushBtn").addEventListener("click", async (e) => {
     e.target.disabled = true;
     try {
@@ -763,6 +770,41 @@ async function localAlert() {
   reg?.showNotification(`${babyName()} 😴`, { body: text, icon: "icons/icon-192.png", badge: "icons/icon-192.png", tag: `siesta-${sum.start}` });
 }
 
+// Lo que está en curso (teta, sueño) queda fijo en la barra de notificaciones de este dispositivo.
+// Se actualiza cada minuto mientras la app está abierta o recién minimizada; dice desde qué hora,
+// así sigue siendo útil aunque el teléfono pause la app.
+const ONGOING_TAG = "en-curso";
+let ongoingKey = null;
+async function ongoingNotice() {
+  if (typeof Notification === "undefined" || Notification.permission !== "granted" || !navigator.serviceWorker) return;
+  const reg = await navigator.serviceWorker.ready;
+  const items = state.prefs?.enCurso === false ? [] : [running("teta"), running("sueno")].filter(Boolean);
+  if (!items.length) {
+    if (ongoingKey !== "") (await reg.getNotifications({ tag: ONGOING_TAG })).forEach((n) => n.close());
+    ongoingKey = "";
+    return;
+  }
+  const now = Date.now();
+  const line = (e) => {
+    const what = e.tipo === "teta" ? `🤱 Teta ${SIDES[e.lado]?.toLowerCase() || ""}` : `😴 ${isNight(e) ? "Durmiendo (noche)" : "En siesta"}`;
+    return `${what}, ${dur(Math.max(now - e.inicio, MIN))} (desde las ${hhmm(e.inicio)})`;
+  };
+  const body = items.map(line).join("\n");
+  if (body === ongoingKey) return;
+  ongoingKey = body;
+  reg.showNotification(`${babyName()} · en curso`, {
+    body,
+    tag: ONGOING_TAG,
+    icon: "icons/icon-192.png",
+    badge: "icons/icon-192.png",
+    silent: true,
+    renotify: false,
+    requireInteraction: true,
+    timestamp: items[0].inicio,
+    data: { url: "./#/inicio" },
+  });
+}
+
 function tick() {
   const now = Date.now();
   document.querySelectorAll("[data-clock]").forEach((el) => (el.textContent = clock(now - Number(el.dataset.clock))));
@@ -773,6 +815,7 @@ setInterval(tick, 1000);
 setInterval(() => {
   if (!$modal.open && state.user && (location.hash || "#/inicio").startsWith("#/inicio")) render();
   localAlert();
+  ongoingNotice();
 }, 60_000);
 
 window.addEventListener("hashchange", render);
@@ -786,12 +829,16 @@ function startSession() {
       if (!$modal.open) render();
       syncPrediction();
       localAlert();
+      ongoingNotice();
     }),
     store.subscribeDoc(C.config, (cfg) => {
       if (cfg) state.config = cfg;
       render();
     }),
-    store.subscribeDoc(`${C.prefs}/${state.user.email}`, (p) => (state.prefs = p)),
+    store.subscribeDoc(`${C.prefs}/${state.user.email}`, (p) => {
+      state.prefs = p;
+      ongoingNotice();
+    }),
     store.subscribeDoc(`${C.state}/prediccion`, (p) => {
       state.savedPrediction = p || null;
       syncPrediction();

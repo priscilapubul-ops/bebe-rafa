@@ -1,6 +1,6 @@
 // Service worker: hace que la app se pueda instalar y muestra los avisos.
 // Al publicar una versión nueva, subí el número de VERSION.
-const VERSION = "bebe-v5";
+const VERSION = "bebe-v6";
 const FILES = [
   "./",
   "index.html",
